@@ -1,0 +1,113 @@
+import io
+from typing import Optional
+
+import pandas as pd
+import streamlit as st
+
+st.set_page_config(page_title="Rugby Impact Dashboard", layout="wide")
+st.title("🏉 Rugby Stats Explorer")
+st.caption("Upload a CSV and filter rugby player performance by player, zone, and impact rating.")
+
+REQUIRED_COLUMNS = ["player", "zone", "impact_rating"]
+
+
+def load_csv(file) -> Optional[pd.DataFrame]:
+    try:
+        content = file.getvalue()
+        return pd.read_csv(io.BytesIO(content))
+    except Exception as exc:  # noqa: BLE001
+        st.error(f"Could not read CSV: {exc}")
+        return None
+
+
+def validate_columns(df: pd.DataFrame) -> bool:
+    missing = [col for col in REQUIRED_COLUMNS if col not in df.columns]
+    if missing:
+        st.error(
+            "Missing required columns: "
+            + ", ".join(missing)
+            + ". CSV must include: "
+            + ", ".join(REQUIRED_COLUMNS)
+        )
+        return False
+    return True
+
+
+uploaded_file = st.file_uploader("Upload rugby stats CSV", type=["csv"])
+
+if uploaded_file is None:
+    st.info(
+        "CSV should include at least: player, zone, impact_rating. "
+        "Additional columns (e.g., tackles, carries, meters_gained) are supported."
+    )
+    st.stop()
+
+raw_df = load_csv(uploaded_file)
+if raw_df is None:
+    st.stop()
+
+if not validate_columns(raw_df):
+    st.stop()
+
+# Ensure impact rating is numeric when possible
+raw_df["impact_rating"] = pd.to_numeric(raw_df["impact_rating"], errors="coerce")
+
+with st.sidebar:
+    st.header("Filters")
+
+    player_options = ["All"] + sorted(raw_df["player"].dropna().astype(str).unique().tolist())
+    zone_options = ["All"] + sorted(raw_df["zone"].dropna().astype(str).unique().tolist())
+
+    selected_player = st.selectbox("Player", player_options)
+    selected_zone = st.selectbox("Zone", zone_options)
+
+    min_rating = float(raw_df["impact_rating"].min(skipna=True) or 0)
+    max_rating = float(raw_df["impact_rating"].max(skipna=True) or 0)
+
+    if min_rating == max_rating:
+        rating_range = (min_rating, max_rating)
+    else:
+        rating_range = st.slider(
+            "Impact rating range",
+            min_value=min_rating,
+            max_value=max_rating,
+            value=(min_rating, max_rating),
+        )
+
+filtered = raw_df.copy()
+
+if selected_player != "All":
+    filtered = filtered[filtered["player"].astype(str) == selected_player]
+
+if selected_zone != "All":
+    filtered = filtered[filtered["zone"].astype(str) == selected_zone]
+
+if isinstance(rating_range, tuple):
+    filtered = filtered[
+        filtered["impact_rating"].between(rating_range[0], rating_range[1], inclusive="both")
+    ]
+
+st.subheader("Filtered Results")
+col1, col2, col3 = st.columns(3)
+col1.metric("Rows", f"{len(filtered):,}")
+col2.metric("Avg Impact", f"{filtered['impact_rating'].mean(skipna=True):.2f}" if not filtered.empty else "N/A")
+col3.metric("Unique Players", f"{filtered['player'].nunique() if not filtered.empty else 0}")
+
+st.dataframe(filtered, use_container_width=True)
+
+if not filtered.empty:
+    st.subheader("Impact Rating by Player")
+    chart_df = (
+        filtered.groupby("player", dropna=True)["impact_rating"]
+        .mean()
+        .sort_values(ascending=False)
+        .reset_index()
+    )
+    st.bar_chart(chart_df, x="player", y="impact_rating", use_container_width=True)
+
+st.download_button(
+    "Download filtered CSV",
+    data=filtered.to_csv(index=False).encode("utf-8"),
+    file_name="filtered_rugby_stats.csv",
+    mime="text/csv",
+)
